@@ -1,0 +1,474 @@
+This is a sophisticated request. You are asking for a **Service-Based Architecture** using a **Backend-for-Frontend (BFF)** pattern.
+
+In this setup, Supabase acts strictly as the **Infrastructure Layer** (Identity Provider + PostgreSQL Database + Realtime Engine), while your Next.js Backend acts as the **Logic Layer** (Handling all validation, CRUD, and business rules). This is a very secure and scalable approach.
+
+Here is the **Enhanced Prompt** you can use to get the best results from an AI (or me), followed by the **High-Level Architectural Plan** generated based on that enhanced prompt.
+
+---
+
+### Part 1: The Enhanced Prompt
+
+*Copy and paste this if you want to regenerate the plan later, or use it to guide your development team.*
+
+> **Act as a Senior Backend Architect and Database Engineer.**
+> **Project Context:** We are building "Winbox," a hybrid corporate wellness and LMS platform.
+> **Tech Stack:** Next.js 16 (App Router), Supabase (PostgreSQL, Auth, Realtime), Cloudflare (Stream/R2), Resend (Email).
+> **Architectural Constraint (Crucial):**
+> 1. **Supabase Role:** Use Supabase strictly for Authentication (Auth), Realtime subscriptions (Websockets), and as the raw PostgreSQL Database.
+> 2. **No Client-Side CRUD:** Do **not** use the Supabase Client SDK for direct database writes (INSERT/UPDATE/DELETE) from the frontend.
+> 3. **Logic Layer:** All CRUD operations, business logic, and validation must be handled via a custom **Next.js Backend** (Server Actions or API Routes) using the Supabase Admin SDK or an ORM (like Prisma/Drizzle).
+> 
+> 
+> **Deliverables:**
+> Please provide a comprehensive High-Level Backend Architecture Plan that covers:
+> 1. **Database Schema (Relational):** Define the tables (not collections), data types, Primary Keys (PK), and Foreign Keys (FK). Include specific tables for:
+> * **Multi-Tenancy:** Organizations, Corporate Clients.
+> * **Users:** Employees, Coaches, Super Admins (linked to Supabase Auth).
+> * **LMS:** Courses, Modules, Lessons (Video/Audio/Text), Assessments.
+> * **Wellness:** Mood Tracking, Journals, Habits.
+> * **Engagement:** Gamification (Badges, Points).
+> * **Coaching:** Sessions, Chat logs (stored for history).
+> 
+> 
+> 2. **Payment Architecture:** Schema for Subscriptions/One-time payments and how to handle Webhooks (Paystack/Stripe) within the Next.js backend.
+> 3. **API Structure:** A high-level list of necessary API groups (e.g., `/api/v1/courses`).
+> 
+> 
+> Ensure the plan accounts for the "Winbox" specific features: Offline synchronization support fields, Corporate vs. Individual data separation, and specific role permissions.
+
+---
+
+### Part 2: The Architectural Plan
+
+*Based on your files and the enhanced prompt above, here is your structural blueprint.*
+
+#### 1. High-Level Architecture Diagram
+
+* **Frontend (Next.js Client):** UI Components -> Calls Internal API.
+* **Backend (Next.js Server):** Receives Request -> Validates User -> Executes Business Logic -> **Writes to Supabase**.
+* **Database (Supabase):** Stores Data -> Triggers Realtime Events -> Sends Data back to Backend.
+
+---
+
+#### 2. Database Schema (PostgreSQL)
+
+*Since you are using Supabase (SQL), we use **Tables**, not Collections.*
+
+**A. User & Authentication (The Foundation)**
+These tables handle the different roles (Admin, Coach, Employee) and Organization grouping.
+
+| Table Name | Description & Key Fields |
+| --- | --- |
+| **`profiles`** | Extends Supabase `auth.users`. <br>
+
+<br> **Fields:** `id` (PK, ref auth.users), `email`, `full_name`, `avatar_url`, `role` (ENUM: 'super_admin', 'org_admin', 'coach', 'learner'), `created_at`. |
+| **`organizations`** | For Corporate Clients (B2B). <br>
+
+<br> **Fields:** `id` (PK), `name`, `slug` (unique), `logo_url`, `subscription_status`, `max_seats`. |
+| **`organization_members`** | Links Users to Orgs. <br>
+
+<br> **Fields:** `org_id` (FK), `user_id` (FK), `department`, `job_title`. |
+| **`coaches_profile`** | Specific data for coaches. <br>
+
+<br> **Fields:** `user_id` (FK), `bio`, `specialties` (Array), `calendly_link` (or internal scheduling), `verification_status` (Boolean), `rating_avg`. |
+
+**B. LMS (Learning Management System)**
+This structure supports the hierarchal content (Course -> Module -> Lesson) described in the PDF.
+
+| Table Name | Description & Key Fields |
+| --- | --- |
+| **`categories`** | E.g., "Stress Management," "Leadership." <br>
+
+<br> **Fields:** `id`, `name`, `icon_url`. |
+| **`courses`** | The main container. <br>
+
+<br> **Fields:** `id`, `title`, `description`, `thumbnail_url`, `author_id` (FK coach), `is_published`, `difficulty_level`, `price` (if selling individually). |
+| **`modules`** | Sections within a course. <br>
+
+<br> **Fields:** `id`, `course_id` (FK), `title`, `order_index`. |
+| **`lessons`** | The actual content unit. <br>
+
+<br> **Fields:** `id`, `module_id` (FK), `type` (ENUM: 'video', 'audio', 'article', 'quiz'), `content_url` (Cloudflare R2/Stream link), `duration_seconds`, `is_free_preview`. |
+| **`enrollments`** | Who is taking what. <br>
+
+<br> **Fields:** `user_id` (FK), `course_id` (FK), `enrolled_at`, `completion_status`, `certificate_url`. |
+| **`lesson_progress`** | Granular tracking. <br>
+
+<br> **Fields:** `enrollment_id` (FK), `lesson_id` (FK), `is_completed`, `last_position_seconds` (for resuming video). |
+
+**C. Wellness & Behavior (The "Winbox" Special)**
+Handling the mood tracker, journaling, and habits.
+
+| Table Name | Description & Key Fields |
+| --- | --- |
+| **`mood_logs`** | Daily check-ins. <br>
+
+<br> **Fields:** `id`, `user_id`, `mood_score` (1-5), `tags` (Array: 'work', 'sleep'), `note`, `logged_at`. |
+| **`journals`** | Private user reflections. <br>
+
+<br> **Fields:** `id`, `user_id`, `title`, `body` (encrypted text recommended), `prompt_id` (if using AI prompts). |
+| **`habits`** | Habits the user wants to build. <br>
+
+<br> **Fields:** `id`, `user_id`, `name`, `frequency` (daily/weekly), `reminder_time`. |
+| **`habit_logs`** | Tracking completion. <br>
+
+<br> **Fields:** `habit_id` (FK), `completed_at` (Date). |
+
+**D. Engagement & Gamification**
+To support the "Points, badges, and progress milestones".
+
+| Table Name | Description & Key Fields |
+| --- | --- |
+| **`badges`** | Definition of achievements. <br>
+
+<br> **Fields:** `id`, `name`, `description`, `image_url`, `criteria`. |
+| **`user_badges`** | Badges earned. <br>
+
+<br> **Fields:** `user_id`, `badge_id`, `earned_at`. |
+| **`user_points`** | Ledger for points. <br>
+
+<br> **Fields:** `user_id`, `amount`, `source` (e.g., 'completed_course', 'daily_streak'). |
+
+**E. Payments & Subscriptions**
+Handling Paystack/Stripe integration.
+
+| Table Name | Description & Key Fields |
+| --- | --- |
+| **`subscriptions`** | Tracks B2B or B2C access. <br>
+
+<br> **Fields:** `id`, `org_id` (nullable), `user_id` (nullable), `plan_id`, `status` (active/past_due), `current_period_end`, `provider_subscription_id`. |
+| **`transactions`** | History of payments. <br>
+
+<br> **Fields:** `id`, `user_id`, `amount`, `currency` (NGN/USD), `provider_ref` (Paystack Ref), `status`, `payment_method`. |
+
+---
+
+#### 3. API Route Structure (The Next.js Backend)
+
+Since you are doing manual CRUD, your Next.js API folder structure (or Server Actions) should mirror your domains.
+
+**A. `/api/auth**`
+
+* *Note: Supabase handles the actual login, but you might need these for profile sync.*
+* `POST /onboarding`: Creates the `profile` and initial `preferences` after the user signs up via Supabase Auth.
+
+**B. `/api/lms**`
+
+* `GET /courses`: Fetch catalog (with filters for categories).
+* `GET /courses/:id`: Fetch course details.
+* `POST /courses/:id/enroll`: Handles logic (Check if free OR check if user has paid -> Create `enrollment` record).
+* `POST /lesson/:id/complete`: Updates `lesson_progress` and checks if the whole course is done (triggers Certificate generation).
+
+**C. `/api/wellness**`
+
+* `POST /mood`: Validates input -> writes to `mood_logs` -> triggers AI recommendation logic (optional).
+* `GET /history`: Fetches aggregated mood data for charts.
+
+**D. `/api/payments**`
+
+* `POST /initialize`: Calls Paystack/Stripe API -> returns checkout URL.
+* `POST /webhook`: **Crucial.** This is an endpoint exposed to Paystack/Stripe. When a payment is successful, *this* endpoint updates the `subscriptions` or `enrollments` table in Supabase.
+
+**E. `/api/admin` (Protected Middleware: Role = Admin)**
+
+* `POST /course`: Create new course.
+* `GET /analytics`: Aggregates data from `mood_logs` and `lesson_progress` for dashboards.
+
+---
+
+#### 4. Logic & Integration Notes (The "Glue")
+
+1. **The "Supabase Separation" Strategy:**
+* **Authentication:** Use Supabase Client in the frontend to get the JWT (Session).
+* **Data Fetching (READ):** You *can* use Supabase Client for simple reads (using RLS policies) if you want speed.
+* **Data Mutation (WRITE):** For the "No CRUD via Supabase" rule: The Frontend sends a `POST` request to your Next.js API. The Next.js API verifies the session, validates the data (e.g., "Is this mood score between 1-5?"), and then uses the **Supabase Admin Client** (server-side only) to write to the database.
+
+
+2. **Video & Storage (Cloudflare):**
+* **Uploads:** Do not upload files to your Next.js server. Use **Presigned URLs**.
+* User requests upload URL from Next.js API -> API asks Cloudflare R2/Stream for a secure URL -> API sends URL to Frontend -> Frontend uploads directly to Cloudflare.
+
+
+* **Database:** Store only the *URL* or *Video ID* in the Supabase `lessons` table.
+
+
+3. **Offline Sync (App Feature):**
+* Since you mentioned offline capabilities for the mobile app, your React Native app should use a local database (like WatermelonDB or SQLite).
+
+
+* **Sync Logic:** When online, the App sends a JSON payload of "offline actions" (e.g., 3 journal entries) to a specific Next.js endpoint (`/api/sync`) which bulk-inserts them into Supabase.
+
+
+
+Would you like me to generate the specific **SQL code** to create these tables, or detail the **Next.js folder structure** for this backend logic?
+
+
+rules
+
+Here is the comprehensive **High-Level Backend Architecture Plan** for the Winbox Wellness Platform.
+
+This plan adheres strictly to your **"Ironclad BFF" (Backend-for-Frontend)** rules:
+
+1. **Supabase** = Infrastructure (Database, Auth, Realtime) only.
+2. **Next.js Server** = The Brain (All Logic, Validation, and Database Writes).
+3. **No Client-Side Mutations.**
+
+---
+
+### **PHASE 1: The Database Schema (PostgreSQL)**
+
+*Location: Supabase Dashboard (SQL Editor)*
+
+We will use **UUIDs** for all Primary Keys to ensure offline synchronization works perfectly (the mobile app can generate an ID while offline without conflict).
+
+#### **1. Identity & Multi-Tenancy Domain**
+
+*Handles Users, Roles, and Corporate Clients.*
+
+| Table Name | Description | Key Columns (Field Name : Type) | Relationships |
+| --- | --- | --- | --- |
+| **`profiles`** | Extends the default Supabase `auth.users`. Stores public profile info. | `id`: UUID (PK)<br>
+
+<br>`email`: Text<br>
+
+<br>`full_name`: Text<br>
+
+<br>`avatar_url`: Text<br>
+
+<br>`role`: Enum ('super_admin', 'org_admin', 'coach', 'learner')<br>
+
+<br>`is_verified`: Boolean (for coaches) | **1:1** with `auth.users` |
+| **`organizations`** | Corporate clients (B2B). | `id`: UUID (PK)<br>
+
+<br>`name`: Text<br>
+
+<br>`domain_slug`: Text (Unique, e.g., 'chevron')<br>
+
+<br>`max_seats`: Int<br>
+
+<br>`logo_url`: Text | **1:Many** with `organization_members` |
+| **`org_members`** | Links a user to a company. | `id`: UUID (PK)<br>
+
+<br>`org_id`: UUID (FK)<br>
+
+<br>`user_id`: UUID (FK)<br>
+
+<br>`department`: Text<br>
+
+<br>`job_title`: Text | **Many:1** with `profiles` |
+
+#### **2. Wellness & Behavior Domain**
+
+*The core "Winbox" mental health features.*
+
+| Table Name | Description | Key Columns (Field Name : Type) | Relationships |
+| --- | --- | --- | --- |
+| **`mood_logs`** | Daily emotional tracking. | `id`: UUID (PK)<br>
+
+<br>`user_id`: UUID (FK)<br>
+
+<br>`mood_score`: Int (1-10)<br>
+
+<br>`feelings`: Text[] (Array, e.g., ['anxious', 'tired'])<br>
+
+<br>`note`: Text<br>
+
+<br>`logged_at`: Timestamp (Crucial for offline sync) | **Many:1** with `profiles` |
+| **`journals`** | Private user reflections. | `id`: UUID (PK)<br>
+
+<br>`user_id`: UUID (FK)<br>
+
+<br>`title`: Text<br>
+
+<br>`content_encrypted`: Text (Security best practice)<br>
+
+<br>`tags`: Text[]<br>
+
+<br>`created_at`: Timestamp | **Many:1** with `profiles` |
+| **`habits`** | Habits the user wants to build. | `id`: UUID (PK)<br>
+
+<br>`user_id`: UUID (FK)<br>
+
+<br>`title`: Text<br>
+
+<br>`frequency`: Enum ('daily', 'weekly')<br>
+
+<br>`reminder_time`: Time | **Many:1** with `profiles` |
+| **`habit_logs`** | Records when a habit is done. | `id`: UUID (PK)<br>
+
+<br>`habit_id`: UUID (FK)<br>
+
+<br>`completed_at`: Timestamp | **Many:1** with `habits` |
+
+#### **3. LMS Domain (Learning Management)**
+
+*Structure for Courses, Modules, and Lessons.*
+
+| Table Name | Description | Key Columns (Field Name : Type) | Relationships |
+| --- | --- | --- | --- |
+| **`courses`** | Top-level container. | `id`: UUID (PK)<br>
+
+<br>`title`: Text<br>
+
+<br>`thumbnail_url`: Text<br>
+
+<br>`difficulty`: Enum ('beginner', 'advanced')<br>
+
+<br>`price`: Decimal (0 if part of B2B)<br>
+
+<br>`published`: Boolean | **1:Many** with `modules` |
+| **`modules`** | Chapters within a course. | `id`: UUID (PK)<br>
+
+<br>`course_id`: UUID (FK)<br>
+
+<br>`title`: Text<br>
+
+<br>`sequence_order`: Int | **1:Many** with `lessons` |
+| **`lessons`** | The actual content. | `id`: UUID (PK)<br>
+
+<br>`module_id`: UUID (FK)<br>
+
+<br>`type`: Enum ('video', 'quiz', 'audio')<br>
+
+<br>`media_url`: Text (Cloudflare Stream/R2 URL)<br>
+
+<br>`duration_sec`: Int | **Many:1** with `modules` |
+| **`enrollments`** | Who is taking what. | `id`: UUID (PK)<br>
+
+<br>`user_id`: UUID (FK)<br>
+
+<br>`course_id`: UUID (FK)<br>
+
+<br>`status`: Enum ('active', 'completed')<br>
+
+<br>`enrolled_at`: Timestamp | **Many:Many** (User <-> Course) |
+| **`progress`** | Granular tracking. | `id`: UUID (PK)<br>
+
+<br>`enrollment_id`: UUID (FK)<br>
+
+<br>`lesson_id`: UUID (FK)<br>
+
+<br>`is_completed`: Boolean<br>
+
+<br>`watch_time_sec`: Int (Resume point) | **1:1** with `lessons` per User |
+
+#### **4. Payments & Gamification Domain**
+
+*Commercial and Engagement data.*
+
+| Table Name | Description | Key Columns (Field Name : Type) | Relationships |
+| --- | --- | --- | --- |
+| **`subscriptions`** | Access rights. | `id`: UUID (PK)<br>
+
+<br>`user_id`: UUID (Nullable)<br>
+
+<br>`org_id`: UUID (Nullable)<br>
+
+<br>`plan_id`: Text<br>
+
+<br>`status`: Text ('active', 'past_due')<br>
+
+<br>`current_period_end`: Timestamp | **1:1** with User OR Org |
+| **`transactions`** | Financial history. | `id`: UUID (PK)<br>
+
+<br>`user_id`: UUID<br>
+
+<br>`amount`: Decimal<br>
+
+<br>`currency`: Text (NGN/USD)<br>
+
+<br>`reference`: Text (Paystack/Stripe Ref)<br>
+
+<br>`status`: Text | Audit Log |
+| **`user_badges`** | Gamification awards. | `id`: UUID (PK)<br>
+
+<br>`user_id`: UUID<br>
+
+<br>`badge_code`: Text (e.g., '7_day_streak')<br>
+
+<br>`earned_at`: Timestamp | **Many:1** with `profiles` |
+
+---
+
+### **PHASE 2: The Logic Architecture (Next.js Backend)**
+
+*Location: `/app/api` or `/server-actions` inside Next.js*
+
+All operations below utilize the **Supabase Admin Client** (Server-Side) to bypass Row Level Security (RLS) policies when necessary and write data securely.
+
+#### **1. Authentication & Onboarding API**
+
+* **Endpoint:** `POST /api/auth/onboarding`
+* **Trigger:** Called immediately after frontend Supabase Login.
+* **Logic:**
+1. Check if `profile` exists.
+2. If not, create `profile` entry.
+3. If user signed up with a corporate email (e.g., `@chevron.com`), automatically link them to the `organizations` table.
+
+
+
+
+* **Endpoint:** `POST /api/user/update-profile`
+* **Logic:** Validates input strings (no bad words), updates `profiles` table.
+
+
+
+#### **2. Wellness Engine (Offline Sync Supported)**
+
+* **Endpoint:** `POST /api/wellness/sync`
+* **Purpose:** The mobile app stores mood logs locally when offline. When internet returns, it sends an array of logs here.
+* **Logic:**
+1. Receive JSON Array: `[{ "mood": 7, "date": "2026-02-03..." }, ...]`
+2. Loop through array.
+3. **Conflict Check:** Check if a log for that exact timestamp already exists.
+4. **Bulk Insert:** Write to `mood_logs` table.
+5. **AI Trigger:** If mood < 3, trigger a background job to suggest a "Resilience Course."
+
+
+
+
+
+#### **3. LMS Engine (Learning Logic)**
+
+* **Endpoint:** `POST /api/courses/enroll`
+* **Logic:**
+1. Check permissions (Is user a subscriber? Does their Org have seats?).
+2. Create record in `enrollments` table.
+
+
+
+
+* **Endpoint:** `POST /api/courses/progress`
+* **Logic:**
+1. Receive `lesson_id` and `watch_time`.
+2. Update `progress` table.
+3. **Completion Check:** If all lessons in a module are done, mark module complete. If all modules done, generate **Certificate PDF** and email it via **Resend**.
+
+
+
+
+
+#### **4. Payment Gateway (The Webhook Handler)**
+
+* **Endpoint:** `POST /api/webhooks/paystack` (or Stripe)
+* **Critical Security:** Verify the "Signature" header to ensure the request actually came from Paystack.
+* **Logic:**
+1. Switch on `event.type`.
+2. Case `charge.success`: Find the user by email -> Create `transaction` record -> Create/Update `subscription` record -> Unlock `premium` role in `profiles`.
+3. Case `subscription.past_due`: Downgrade user role.
+
+
+
+
+
+---
+
+### **PHASE 3: Implementation Roadmap**
+
+Here is the exact order you should build this in:
+
+1. **Step 1 (Infrastructure):** Go to Supabase, open the SQL Editor, and paste the CREATE TABLE scripts for the **Identity** and **Wellness** domains first.
+2. **Step 2 (Backend Core):** Set up your Next.js project. Create the `utils/supabase/server.ts` file (for the Admin client) and `utils/supabase/client.ts` (for the Auth listener).
+3. **Step 3 (API V1):** Build the `POST /api/wellness/log` endpoint. Test it using Postman (sending raw JSON) to see if it populates your Supabase table.
+4. **Step 4 (Frontend Connect):** Only *after* the API works, build the UI forms to call that API.
+
